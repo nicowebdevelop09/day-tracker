@@ -1917,6 +1917,51 @@ function TrendsTab({ data }) {
 /* --------------------------- Reminders Tab --------------------------- */
 
 const isNative = Capacitor.isNativePlatform();
+
+/* Promemoria task giornalieri: ogni 6 ore dalle 8 alle 22 (alle 8, 14 e 20).
+   Una sola notifica con il riepilogo; se i task di oggi sono tutti fatti, per oggi non arriva nulla.
+   Gli id 910000000-910000099 sono riservati a questi promemoria, così non si confondono con le sveglie. */
+const TASK_REMINDER_HOURS = [8, 14, 20];
+const TASK_REMINDER_DAYS = 7;
+const TASK_NOTIF_BASE = 910000000;
+const isTaskNotifId = (id) => id >= TASK_NOTIF_BASE && id < TASK_NOTIF_BASE + 100;
+
+async function syncTaskReminders({ tasks, taskCompletions, taskReminder }) {
+  if (!isNative) return;
+  try {
+    const perm = await LocalNotifications.checkPermissions();
+    const pending = await LocalNotifications.getPending();
+    const old = pending.notifications.filter((n) => isTaskNotifId(n.id)).map((n) => ({ id: n.id }));
+    if (old.length) await LocalNotifications.cancel({ notifications: old });
+    if (taskReminder === false || perm.display !== "granted" || tasks.length === 0) return;
+
+    const now = new Date();
+    const total = tasks.length;
+    const doneToday = (taskCompletions[todayStr()] || []).filter((id) => tasks.some((t) => t.id === id)).length;
+    const remaining = total - doneToday;
+    const list = [];
+    for (let day = 0; day < TASK_REMINDER_DAYS; day++) {
+      if (day === 0 && remaining <= 0) continue;
+      const n = day === 0 ? remaining : total;
+      const body = day === 0
+        ? (n === 1 ? "Ti manca 1 task da completare oggi" : `Ti mancano ${n} task da completare oggi`)
+        : (n === 1 ? "Hai 1 task da completare oggi" : `Hai ${n} task da completare oggi`);
+      TASK_REMINDER_HOURS.forEach((h, i) => {
+        const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, h, 0, 0, 0);
+        if (at <= now) return;
+        list.push({
+          id: TASK_NOTIF_BASE + day * 10 + i,
+          title: "Task di oggi",
+          body,
+          schedule: { at, allowWhileIdle: true },
+        });
+      });
+    }
+    if (list.length) await LocalNotifications.schedule({ notifications: list });
+  } catch {
+    // permessi non concessi
+  }
+}
 const reminderNumId = (id) => {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
@@ -1941,8 +1986,9 @@ function RemindersTab({ data, setData }) {
       (async () => {
         try {
           const pending = await LocalNotifications.getPending();
-          if (pending.notifications.length) {
-            await LocalNotifications.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
+          const own = pending.notifications.filter((n) => !isTaskNotifId(n.id));
+          if (own.length) {
+            await LocalNotifications.cancel({ notifications: own.map((n) => ({ id: n.id })) });
           }
           if (data.reminders.length === 0) return;
           await LocalNotifications.schedule({
@@ -1985,11 +2031,18 @@ function RemindersTab({ data, setData }) {
     if (isNative) {
       const p = await LocalNotifications.requestPermissions();
       setPermission(p.display);
+      syncTaskReminders(data);
       return;
     }
     if (typeof Notification === "undefined") return;
     const p = await Notification.requestPermission();
     setPermission(p);
+  };
+
+  const taskReminderOn = data.taskReminder !== false;
+  const toggleTaskReminder = () => {
+    setData((d) => ({ ...d, taskReminder: d.taskReminder === false }));
+    if (!taskReminderOn && isNative && permission !== "granted") requestPerm();
   };
 
   const addReminder = () => {
@@ -2015,6 +2068,19 @@ function RemindersTab({ data, setData }) {
           <Bell size={15} /> Attiva le notifiche
         </button>
       )}
+
+      <div className="dt-card" style={{ marginBottom: 24 }}>
+        <div className="dt-toggle-row">
+          <div>
+            <div style={{ color: INK, fontSize: 14 }}>Promemoria task giornalieri</div>
+            <div className="desc">
+              Alle 8, alle 14 e alle 20 ti dice quanti task mancano. Se hai già completato tutto, per oggi non arriva nulla.
+              {!isNative && " Funziona solo nell'app installata."}
+            </div>
+          </div>
+          <Switch on={taskReminderOn} onClick={toggleTaskReminder} />
+        </div>
+      </div>
 
       <div className="dt-card" style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 24 }}>
         <div style={{ display: "flex", gap: 12 }}>
@@ -2087,6 +2153,17 @@ export default function App() {
       return next;
     });
   }, []);
+
+  // Aggiorna i promemoria dei task quando cambiano task o completamenti, e quando l'app torna in primo piano
+  useEffect(() => {
+    const snapshot = { tasks: data.tasks, taskCompletions: data.taskCompletions, taskReminder: data.taskReminder };
+    syncTaskReminders(snapshot);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") syncTaskReminders(snapshot);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [data.tasks, data.taskCompletions, data.taskReminder]);
 
   const titles = {
     today: data.profile.name ? `Ciao ${data.profile.name}, ecco la tua giornata` : "Il tuo giorno",

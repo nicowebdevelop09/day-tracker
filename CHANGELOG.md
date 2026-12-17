@@ -1,5 +1,13 @@
 # Changelog — Day Tracker
 
+## v5.2 — 2026-12-16
+**Tipo:** Minor (promemoria dei task giornalieri)
+
+- **Promemoria task:** nell'app installata arriva una notifica alle 8, alle 14 e alle 20 (ogni 6 ore, solo di giorno) con il riepilogo, ad esempio "Ti mancano 3 task da completare oggi".
+- **Task completati:** quando completi l'ultimo task della giornata, le notifiche rimaste per oggi vengono annullate. Ricominciano il giorno dopo.
+- **Interruttore:** in Personalizza → Sveglie puoi attivare o disattivare i promemoria dei task. Serve aver consentito le notifiche.
+- **Sveglie:** salvare o cambiare le sveglie non cancella più i promemoria dei task.
+
 ## v5.1 — 2026-10-12
 **Tipo:** Minor (correzioni ai casi limite)
 
