@@ -1,5 +1,26 @@
 # Changelog — Day Tracker
 
+## v5.5 — 2026-12-17
+**Tipo:** Minor (versione dell'app Android)
+
+- **Versione su Android:** il numero che compare nelle informazioni dell'app sul telefono ora segue l'ultima versione scritta in questo CHANGELOG (ad esempio 5.5). Non serve più modificare altri file: basta aggiornare il CHANGELOG a ogni versione.
+- **Aggiornamenti:** ogni nuova versione ha un numero interno più alto della precedente, quindi l'APK si installa sopra quello vecchio senza perdere i dati.
+
+## v5.4 — 2026-12-17
+**Tipo:** Minor (app più leggera con lo storico lungo)
+
+- **Storico compatto:** i giorni più vecchi di 45 giorni vengono salvati a parte in un formato molto più corto. Con due anni di dati l'archivio occupa circa un quarto dello spazio, e nulla viene perso: attività, acqua e task tornano identici.
+- **Salvataggio più leggero:** a ogni tocco si riscrivono solo i giorni recenti, non più tutta la cronologia. L'archivio si riscrive solo quando cambia un giorno vecchio.
+- **Salvataggio ritardato:** i dati vengono salvati mezzo secondo dopo l'ultima modifica e subito quando l'app va in secondo piano, così i tocchi ravvicinati non rallentano l'app.
+- **Aggiornamento:** al primo salvataggio dopo l'aggiornamento i dati esistenti passano da soli al nuovo formato, senza fare nulla.
+
+## v5.3 — 2026-12-17
+**Tipo:** Minor (icona notifiche e frequenza promemoria)
+
+- **Icona delle notifiche:** nella barra di stato e nelle notifiche compare la ruota di Day Tracker (in bianco, tinta con il colore dell'app) al posto della "i" predefinita.
+- **Promemoria task con frequenza variabile:** i promemoria sono più ravvicinati di prima e si adattano a quanto usi l'app. Se la apri poche volte durante il giorno diventano più frequenti, se la apri spesso si diradano. Restano solo di giorno e si fermano quando hai completato tutti i task.
+- **Build:** la GitHub Action copia l'icona delle notifiche (cartella `notification-icon/`) nel progetto Android.
+
 ## v5.2 — 2026-12-16
 **Tipo:** Minor (promemoria dei task giornalieri)
 

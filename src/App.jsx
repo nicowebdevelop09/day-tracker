@@ -74,17 +74,129 @@ function loadData() {
     if (!raw) return { entries: {}, reminders: [], hiddenBase: [], customCategories: [], water: {}, waterGoal: 2000, allowOnetime: true, waterUnit: "ml", profile: DEFAULT_PROFILE, onboarded: false, tasks: DEFAULT_TASKS, taskCompletions: {}, categoryOrder: DEFAULT_CATEGORY_ORDER, policyAccepted: false };
     const parsed = JSON.parse(raw);
     const merged = { entries: {}, reminders: [], hiddenBase: [], customCategories: [], water: {}, waterGoal: 2000, allowOnetime: true, waterUnit: "ml", profile: DEFAULT_PROFILE, onboarded: false, tasks: DEFAULT_TASKS, taskCompletions: {}, categoryOrder: DEFAULT_CATEGORY_ORDER, policyAccepted: false, ...parsed };
+    mergeArchive(merged);
     merged.customCategories.forEach((c) => { if (!merged.categoryOrder.includes(c.id)) merged.categoryOrder.push(c.id); });
     return merged;
   } catch {
     return { entries: {}, reminders: [], hiddenBase: [], customCategories: [], water: {}, waterGoal: 2000, allowOnetime: true, waterUnit: "ml", profile: DEFAULT_PROFILE, onboarded: false, tasks: DEFAULT_TASKS, taskCompletions: {}, categoryOrder: DEFAULT_CATEGORY_ORDER, policyAccepted: false };
   }
 }
+/* ---------------------------------------------------------
+   Archivio compatto dello storico
+   I giorni più vecchi di ARCHIVE_AFTER_DAYS vengono salvati a parte in un formato molto più corto
+   (senza id e senza ripetere nome e colore di ogni attività). Nulla viene perso: al caricamento
+   tornano identici, e l'archivio si riscrive solo quando cambia un giorno vecchio, non a ogni tocco.
+--------------------------------------------------------- */
+const ARCHIVE_KEY = "day-tracker-archive-v1";
+const ARCHIVE_AFTER_DAYS = 45;
+const ENTRY_KEYS = ["id", "category", "label", "color", "start", "end", "duration"];
+const WATER_KEYS = ["id", "ml", "time"];
+const MAP_NAMES = ["entries", "water", "taskCompletions"];
+const onlyKeys = (o, keys) => o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).every((k) => keys.includes(k));
+let archiveCache = null; // giorni vecchi già scritti nell'archivio (confronto per riferimento)
+
+function packArchive(old) {
+  const styles = [];
+  const styleIdx = new Map();
+  const styleOf = (e) => {
+    if (e.label === undefined && e.color === undefined) return -1;
+    const pair = [e.label ?? null, e.color ?? null];
+    const key = JSON.stringify(pair);
+    if (!styleIdx.has(key)) {
+      styleIdx.set(key, styles.length);
+      styles.push(pair);
+    }
+    return styleIdx.get(key);
+  };
+  const entries = {};
+  for (const d in old.entries) {
+    entries[d] = old.entries[d].map((e) =>
+      onlyKeys(e, ENTRY_KEYS) && typeof e.start === "string" && typeof e.end === "string" && typeof e.duration === "number"
+        ? [e.category ?? null, e.start, e.end, e.duration, styleOf(e)]
+        : e
+    );
+  }
+  const water = {};
+  for (const d in old.water) {
+    water[d] = old.water[d].map((w) =>
+      onlyKeys(w, WATER_KEYS) && typeof w.ml === "number" && typeof w.time === "string" ? [w.ml, w.time] : w
+    );
+  }
+  return { v: 1, styles, entries, water, taskCompletions: old.taskCompletions };
+}
+
+function unpackArchive(a) {
+  const out = { entries: {}, water: {}, taskCompletions: a.taskCompletions || {} };
+  for (const d in a.entries || {}) {
+    out.entries[d] = a.entries[d].map((t, i) => {
+      if (!Array.isArray(t)) return t;
+      const e = { id: `${d}~${i}`, category: t[0], start: t[1], end: t[2], duration: t[3] };
+      const st = t[4] >= 0 ? (a.styles || [])[t[4]] : null;
+      if (st) {
+        if (st[0] !== null) e.label = st[0];
+        if (st[1] !== null) e.color = st[1];
+      }
+      return e;
+    });
+  }
+  for (const d in a.water || {}) {
+    out.water[d] = a.water[d].map((w, i) => (Array.isArray(w) ? { id: `${d}~w${i}`, ml: w[0], time: w[1] } : w));
+  }
+  return out;
+}
+
+function mergeArchive(merged) {
+  try {
+    const raw = localStorage.getItem(ARCHIVE_KEY);
+    if (!raw) return;
+    const old = unpackArchive(JSON.parse(raw));
+    for (const k of MAP_NAMES) merged[k] = { ...old[k], ...merged[k] };
+    archiveCache = { entries: old.entries, water: old.water, taskCompletions: old.taskCompletions };
+  } catch {
+    // archivio non leggibile: si continua con i dati recenti
+  }
+}
+
+function splitByAge(data) {
+  const c = new Date();
+  c.setDate(c.getDate() - ARCHIVE_AFTER_DAYS);
+  const cutoff = localDateStr(c);
+  const recent = { ...data, entries: {}, water: {}, taskCompletions: {} };
+  const old = { entries: {}, water: {}, taskCompletions: {} };
+  for (const k of MAP_NAMES) {
+    const src = data[k] || {};
+    for (const d in src) (d < cutoff ? old : recent)[k][d] = src[d];
+  }
+  return { recent, old };
+}
+
+function sameDays(a, b) {
+  if (!a) return false;
+  for (const k of MAP_NAMES) {
+    const kb = Object.keys(b[k]);
+    if (Object.keys(a[k]).length !== kb.length) return false;
+    for (const d of kb) if (a[k][d] !== b[k][d]) return false;
+  }
+  return true;
+}
+
 function saveData(data) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    const { recent, old } = splitByAge(data);
+    const hasOld = MAP_NAMES.some((k) => Object.keys(old[k]).length > 0);
+    if (hasOld && !sameDays(archiveCache, old)) {
+      localStorage.setItem(ARCHIVE_KEY, JSON.stringify(packArchive(old)));
+      archiveCache = old;
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(hasOld ? recent : data));
   } catch {
-    // storage non disponibile
+    try {
+      // se l'archivio non si scrive, salva tutto insieme come prima
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      archiveCache = null;
+    } catch {
+      // storage non disponibile
+    }
   }
 }
 
@@ -1918,11 +2030,71 @@ function TrendsTab({ data }) {
 
 const isNative = Capacitor.isNativePlatform();
 
-/* Promemoria task giornalieri: ogni 6 ore dalle 8 alle 22 (alle 8, 14 e 20).
-   Una sola notifica con il riepilogo; se i task di oggi sono tutti fatti, per oggi non arriva nulla.
+/* Promemoria task giornalieri, solo tra le 8 e le 22. La frequenza è variabile: se apri l'app poche volte
+   le notifiche si infittiscono, se la apri spesso si diradano. Una sola notifica con il riepilogo;
+   se i task di oggi sono tutti fatti, per oggi non arriva nulla.
    Gli id 910000000-910000099 sono riservati a questi promemoria, così non si confondono con le sveglie. */
-const TASK_REMINDER_HOURS = [8, 14, 20];
-const TASK_REMINDER_DAYS = 7;
+const TASK_WINDOW_START = 8;
+const TASK_WINDOW_END = 22;
+const TASK_REMINDER_DAYS = 4;
+const OPENS_KEY = "dt-opens-v1";
+const OPEN_GAP_MS = 20 * 60 * 1000;
+
+function loadOpens() {
+  try {
+    return JSON.parse(localStorage.getItem(OPENS_KEY)) || { last: 0, days: {} };
+  } catch {
+    return { last: 0, days: {} };
+  }
+}
+
+// conta un'apertura dell'app (aperture ravvicinate, entro 20 minuti, contano una volta sola)
+function recordOpen() {
+  try {
+    const o = loadOpens();
+    const now = Date.now();
+    if (now - o.last < OPEN_GAP_MS) return;
+    const k = todayStr();
+    o.days[k] = (o.days[k] || 0) + 1;
+    o.last = now;
+    const keys = Object.keys(o.days).sort();
+    while (keys.length > 7) delete o.days[keys.shift()];
+    localStorage.setItem(OPENS_KEY, JSON.stringify(o));
+  } catch {
+    // storage non disponibile
+  }
+}
+
+// ore tra una notifica e l'altra, in base alla media di aperture negli ultimi 3 giorni
+function reminderIntervalHours() {
+  const o = loadOpens();
+  const keys = Object.keys(o.days).sort();
+  if (keys.length === 0) return 3;
+  const today = new Date(todayStr() + "T00:00:00");
+  const first = new Date(keys[0] + "T00:00:00");
+  const span = Math.min(3, Math.round((today - first) / 86400000) + 1);
+  let sum = 0;
+  for (let i = 0; i < span; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    sum += o.days[localDateStr(d)] || 0;
+  }
+  const avg = sum / span;
+  if (avg >= 5) return 4;
+  if (avg >= 3) return 3;
+  return 2;
+}
+
+// orari dei promemoria di un giorno, con un piccolo scarto (±10 minuti) per non essere sempre uguali
+function reminderTimes(day, base, intervalH) {
+  const times = [];
+  for (let h = TASK_WINDOW_START, i = 0; h < TASK_WINDOW_END - 0.5; h += intervalH, i++) {
+    const jitter = ((day * 7 + i * 13) % 21) - 10;
+    const mins = Math.max(TASK_WINDOW_START * 60, Math.min(TASK_WINDOW_END * 60 - 15, h * 60 + jitter));
+    times.push(new Date(base.getFullYear(), base.getMonth(), base.getDate() + day, 0, mins, 0, 0));
+  }
+  return times;
+}
 const TASK_NOTIF_BASE = 910000000;
 const isTaskNotifId = (id) => id >= TASK_NOTIF_BASE && id < TASK_NOTIF_BASE + 100;
 
@@ -1940,14 +2112,14 @@ async function syncTaskReminders({ tasks, taskCompletions, taskReminder }) {
     const doneToday = (taskCompletions[todayStr()] || []).filter((id) => tasks.some((t) => t.id === id)).length;
     const remaining = total - doneToday;
     const list = [];
+    const intervalH = reminderIntervalHours();
     for (let day = 0; day < TASK_REMINDER_DAYS; day++) {
       if (day === 0 && remaining <= 0) continue;
       const n = day === 0 ? remaining : total;
       const body = day === 0
         ? (n === 1 ? "Ti manca 1 task da completare oggi" : `Ti mancano ${n} task da completare oggi`)
         : (n === 1 ? "Hai 1 task da completare oggi" : `Hai ${n} task da completare oggi`);
-      TASK_REMINDER_HOURS.forEach((h, i) => {
-        const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, h, 0, 0, 0);
+      reminderTimes(day, now, intervalH).forEach((at, i) => {
         if (at <= now) return;
         list.push({
           id: TASK_NOTIF_BASE + day * 10 + i,
@@ -2074,7 +2246,7 @@ function RemindersTab({ data, setData }) {
           <div>
             <div style={{ color: INK, fontSize: 14 }}>Promemoria task giornalieri</div>
             <div className="desc">
-              Alle 8, alle 14 e alle 20 ti dice quanti task mancano. Se hai già completato tutto, per oggi non arriva nulla.
+              Durante la giornata ti ricorda quanti task mancano. Se hai già completato tutto, per oggi non arriva nulla.
               {!isNative && " Funziona solo nell'app installata."}
             </div>
           </div>
@@ -2146,20 +2318,56 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
 
+  const dirtyRef = useRef(false);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
   const setData = useCallback((updater) => {
-    setDataRaw((prev) => {
-      const next = typeof updater === "function" ? updater(prev) : updater;
-      saveData(next);
-      return next;
-    });
+    dirtyRef.current = true;
+    setDataRaw((prev) => (typeof updater === "function" ? updater(prev) : updater));
+  }, []);
+
+  // Il salvataggio parte mezzo secondo dopo l'ultima modifica, e subito quando l'app va in secondo piano
+  useEffect(() => {
+    if (!dirtyRef.current) return;
+    const t = setTimeout(() => {
+      saveData(dataRef.current);
+      dirtyRef.current = false;
+    }, 500);
+    return () => clearTimeout(t);
+  }, [data]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (dirtyRef.current) {
+        saveData(dataRef.current);
+        dirtyRef.current = false;
+      }
+    };
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", flush);
+    };
   }, []);
 
   // Aggiorna i promemoria dei task quando cambiano task o completamenti, e quando l'app torna in primo piano
   useEffect(() => {
+    recordOpen();
+  }, []);
+
+  useEffect(() => {
     const snapshot = { tasks: data.tasks, taskCompletions: data.taskCompletions, taskReminder: data.taskReminder };
     syncTaskReminders(snapshot);
     const onVisible = () => {
-      if (document.visibilityState === "visible") syncTaskReminders(snapshot);
+      if (document.visibilityState === "visible") {
+        recordOpen();
+        syncTaskReminders(snapshot);
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
